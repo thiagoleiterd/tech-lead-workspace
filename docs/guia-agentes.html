@@ -988,6 +988,32 @@
       padding: 2px 4px 2px 0;
       white-space: normal;
     }
+    .msg-meter {
+      margin-top: 8px;
+      font-size: 11px;
+      line-height: 1.2;
+      color: var(--faint);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.01em;
+      user-select: none;
+    }
+    .msg-meter[hidden] { display: none; }
+    .chat-shell.terminal-view .msg-meter {
+      margin-top: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      opacity: 0.72;
+    }
+    .hero-node .hn-meter {
+      margin-top: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.2;
+      color: var(--faint);
+      font-variant-numeric: tabular-nums;
+      opacity: 0.85;
+    }
+    .hero-node .hn-meter:empty { display: none; }
     .msg.assistant .msg-waiting {
       display: none;
       align-items: center;
@@ -1962,16 +1988,197 @@
         sessionId: c.sessionId || null,
         continuationToken: c.continuationToken || null,
         streamIndex: Number.isFinite(c.streamIndex) ? c.streamIndex : null,
+        sessionCostUsd: Number.isFinite(c.sessionCostUsd) ? c.sessionCostUsd : undefined,
         updatedAt: c.updatedAt,
         messages: (c.messages || []).slice(-80).map((m) => ({
           role: m.role,
           text: m.text,
           thinking: m.thinking || undefined,
-          files: m.files || undefined
+          files: m.files || undefined,
+          usage: m.usage || undefined,
+          tokens: Number.isFinite(m.tokens) ? m.tokens : undefined,
+          costUsd: Number.isFinite(m.costUsd) ? m.costUsd : undefined
         }))
       }));
       localStorage.setItem(CHATS_KEY, JSON.stringify(slim));
       persistActiveChatId(state.chatId);
+    }
+
+    function formatTokens(n) {
+      const v = Math.max(0, Number(n) || 0);
+      if (v < 1000) return String(Math.round(v));
+      if (v < 1e6) {
+        const k = v / 1e3;
+        const rounded = k >= 100 ? Math.round(k) : Math.round(k * 10) / 10;
+        return `${String(rounded).replace(/\.0$/, "")}k`;
+      }
+      const m = v / 1e6;
+      const rounded = m >= 10 ? Math.round(m) : Math.round(m * 10) / 10;
+      return `${String(rounded).replace(/\.0$/, "")}M`;
+    }
+
+    function formatUsd(n) {
+      const v = Number(n) || 0;
+      if (v <= 0) return "$0";
+      if (v < 0.01) return "<$0.01";
+      if (v < 10) return `$${v.toFixed(2)}`;
+      if (v < 100) return `$${v.toFixed(1)}`;
+      return `$${Math.round(v)}`;
+    }
+
+    function totalTokens(usage) {
+      if (!usage || typeof usage !== "object") return 0;
+      if (Number.isFinite(usage.totalTokens)) return Math.max(0, usage.totalTokens);
+      return Math.max(0,
+        (Number(usage.inputTokens) || 0) +
+        (Number(usage.outputTokens) || 0)
+      );
+    }
+
+    function normalizeUsage(raw) {
+      if (!raw || typeof raw !== "object") return null;
+      const usage = {
+        inputTokens: Number(raw.inputTokens) || 0,
+        outputTokens: Number(raw.outputTokens) || 0,
+        cacheReadTokens: Number(raw.cacheReadTokens) || 0,
+        cacheWriteTokens: Number(raw.cacheWriteTokens) || 0
+      };
+      if (Number.isFinite(raw.reasoningTokens)) usage.reasoningTokens = Number(raw.reasoningTokens) || 0;
+      return usage;
+    }
+
+    function meterLabel({ tokens, costUsd, pendingCost }) {
+      const parts = [];
+      if (Number.isFinite(tokens) && tokens > 0) parts.push(formatTokens(tokens));
+      if (Number.isFinite(costUsd)) parts.push(formatUsd(costUsd));
+      else if (pendingCost && parts.length) parts.push("…");
+      return parts.join(" · ");
+    }
+
+    function meterTitle(usage, costUsd) {
+      if (!usage) return "";
+      const bits = [
+        `in ${formatTokens(usage.inputTokens)}`,
+        `out ${formatTokens(usage.outputTokens)}`
+      ];
+      if (usage.cacheReadTokens) bits.push(`cache ${formatTokens(usage.cacheReadTokens)}`);
+      if (usage.reasoningTokens) bits.push(`reason ${formatTokens(usage.reasoningTokens)}`);
+      if (Number.isFinite(costUsd)) bits.push(formatUsd(costUsd));
+      return bits.join(" · ");
+    }
+
+    function agentUsageTotals(agentId) {
+      let tokens = 0;
+      let costUsd = 0;
+      for (const chat of state.chats) {
+        if (chat.agent !== agentId) continue;
+        for (const msg of chat.messages || []) {
+          if (msg.role !== "assistant") continue;
+          tokens += Number.isFinite(msg.tokens) ? msg.tokens : totalTokens(msg.usage);
+          if (Number.isFinite(msg.costUsd)) costUsd += msg.costUsd;
+        }
+      }
+      return { tokens, costUsd };
+    }
+
+    function refreshHeroMeters() {
+      const root = $("#hero-nodes");
+      if (!root) return;
+      root.querySelectorAll(".hero-node[data-chat]").forEach((node) => {
+        const agentId = node.dataset.chat;
+        const meter = node.querySelector(".hn-meter");
+        if (!meter) return;
+        const totals = agentUsageTotals(agentId);
+        if (!totals.tokens && !totals.costUsd) {
+          meter.textContent = "";
+          meter.removeAttribute("title");
+          return;
+        }
+        meter.textContent = meterLabel({
+          tokens: totals.tokens || undefined,
+          costUsd: totals.costUsd > 0 ? totals.costUsd : undefined
+        });
+        meter.title = [
+          totals.tokens ? `${formatTokens(totals.tokens)} tokens` : null,
+          totals.costUsd > 0 ? formatUsd(totals.costUsd) : null
+        ].filter(Boolean).join(" · ");
+      });
+    }
+
+    function paintMeter(el, { usage, tokens, costUsd, pendingCost }) {
+      if (!el) return;
+      const label = meterLabel({ tokens, costUsd, pendingCost });
+      if (!label) {
+        el.hidden = true;
+        el.textContent = "";
+        el.removeAttribute("title");
+        return;
+      }
+      el.hidden = false;
+      el.textContent = label;
+      el.title = meterTitle(usage, costUsd);
+    }
+
+    function updateAssistantMeter(chatId, bubble) {
+      const chat = state.chats.find((c) => c.id === chatId);
+      const last = chat?.messages?.[chat.messages.length - 1];
+      if (!last || last.role !== "assistant") return;
+      const el = liveAssistantBubble(chatId, bubble);
+      const meter = el?.querySelector(".msg-meter");
+      if (!meter) return;
+      paintMeter(meter, {
+        usage: last.usage,
+        tokens: last.tokens,
+        costUsd: last.costUsd,
+        pendingCost: Boolean(last.usage) && !Number.isFinite(last.costUsd)
+      });
+    }
+
+    async function fetchSessionCostUsd(agent, sessionId) {
+      const res = await fetch(`/${agent}/v1/session/${encodeURIComponent(sessionId)}/cost`);
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (!data) return null;
+      const charged = Number(data.costUsd);
+      const raw = Number(data.rawCostUsd);
+      // Credits often zero chargedCents; raw reflects catalog/billed spend.
+      const usd = Number.isFinite(charged) && charged > 0
+        ? charged
+        : (Number.isFinite(raw) ? raw : null);
+      if (usd == null) return null;
+      return usd;
+    }
+
+    async function attachTurnUsage(chatId, agent, sessionId, usageRaw) {
+      const chat = state.chats.find((c) => c.id === chatId);
+      if (!chat?.messages?.length) return;
+      const last = chat.messages[chat.messages.length - 1];
+      if (last.role !== "assistant") return;
+      const usage = normalizeUsage(usageRaw);
+      if (usage) {
+        last.usage = usage;
+        last.tokens = totalTokens(usage);
+      }
+      chat.updatedAt = Date.now();
+      saveChats();
+      updateAssistantMeter(chatId);
+      refreshHeroMeters();
+
+      if (!sessionId) return;
+      try {
+        const usd = await fetchSessionCostUsd(agent, sessionId);
+        if (usd == null) return;
+        const prev = Number(chat.sessionCostUsd) || 0;
+        const delta = Math.max(0, usd - prev);
+        chat.sessionCostUsd = usd;
+        last.costUsd = delta;
+        chat.updatedAt = Date.now();
+        saveChats();
+        updateAssistantMeter(chatId);
+        refreshHeroMeters();
+      } catch {
+        // Tokens already shown; cost stays pending.
+      }
     }
 
     function currentChat() {
@@ -2089,7 +2296,9 @@
       root.innerHTML = AGENTS.map((a) => `
         <button type="button" class="hero-node ${a.tone}" data-chat="${a.id}" title="Abrir chat com ${a.name}">
           <div class="hn-name">${a.name}</div>
+          <div class="hn-meter" aria-label="Uso acumulado"></div>
         </button>`).join("");
+      refreshHeroMeters();
     }
 
     function renderOverview() {
@@ -2442,7 +2651,7 @@
       if (empty) empty.remove();
     }
 
-    function paintMessage({ role, text, files, thinking }) {
+    function paintMessage({ role, text, files, thinking, usage, tokens, costUsd }) {
       clearEmpty();
       const div = document.createElement("div");
       div.className = `msg ${role}`;
@@ -2456,6 +2665,12 @@
         const hasThink = Boolean(thinking && String(thinking).trim());
         const hasText = Boolean(text && String(text).trim());
         if (!hasThink && !hasText) div.classList.add("waiting");
+        const meterText = meterLabel({
+          tokens,
+          costUsd,
+          pendingCost: Boolean(usage) && !Number.isFinite(costUsd)
+        });
+        const meterTitleText = meterTitle(usage, costUsd);
         div.innerHTML = `
           <div class="msg-waiting" aria-label="Gerando resposta" aria-live="polite">
             <span></span><span></span><span></span>
@@ -2465,6 +2680,7 @@
             <pre class="think-body">${escapeHtml(thinking || "")}</pre>
           </details>
           <div class="msg-body">${renderMarkdown(text || "")}</div>
+          <div class="msg-meter"${meterText ? "" : " hidden"} title="${escapeHtml(meterTitleText)}">${escapeHtml(meterText)}</div>
           ${filesHtml}`;
       } else {
         div.innerHTML = `<div class="msg-body">${escapeHtml(text || "")}</div>${filesHtml}`;
@@ -2484,7 +2700,10 @@
         role: msg.role,
         text: msg.text || "",
         thinking: msg.thinking || undefined,
-        files: msg.files
+        files: msg.files,
+        usage: msg.usage || undefined,
+        tokens: Number.isFinite(msg.tokens) ? msg.tokens : undefined,
+        costUsd: Number.isFinite(msg.costUsd) ? msg.costUsd : undefined
       });
       chat.updatedAt = Date.now();
       chat.agent = state.agent;
@@ -2805,6 +3024,7 @@
       let text = "";
       let thinking = "";
       let activeTurnId = null;
+      let turnUsage = null;
       const activeBubble = () => liveAssistantBubble(chatId, bubble);
       const bodyEl = () => activeBubble()?.querySelector(".msg-body");
       const thinkEl = () => activeBubble()?.querySelector(".think");
@@ -2932,6 +3152,8 @@
             if (type === "turn.failed") {
               const err = data.error?.message || data.message || "turn failed";
               if (!text) text = err;
+            } else if (data.usage) {
+              turnUsage = data.usage;
             }
             finishThinking();
             updateAssistantLive(chatId, bubble, text || "(sem texto)", thinking);
@@ -2980,6 +3202,26 @@
       if (state.chatId === chatId) {
         const el = activeBubble();
         if (el) setAssistantBody(el.querySelector(".msg-body"), text);
+      }
+      if (!turnUsage) {
+        try {
+          const dump = await fetch(`/${agent}/v1/session/${sessionId}/events?format=json`);
+          if (dump.ok) {
+            const payload = await dump.json();
+            const events = payload.events || [];
+            for (let i = events.length - 1; i >= 0; i -= 1) {
+              const ev = events[i];
+              if (ev.type === "turn.completed" && ev.data?.usage) {
+                turnUsage = ev.data.usage;
+                break;
+              }
+            }
+          }
+        } catch {}
+      }
+      if (turnUsage) {
+        // Cost lookup can take a few seconds; do not block the send button.
+        void attachTurnUsage(chatId, agent, sessionId, turnUsage);
       }
     }
 
