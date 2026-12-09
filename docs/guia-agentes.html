@@ -776,6 +776,13 @@
       color: var(--faint);
       margin-top: 2px;
     }
+    .history-item.busy .hs::after {
+      content: " · respondendo";
+      color: var(--accent-2);
+    }
+    .history-item.busy {
+      box-shadow: inset 2px 0 0 var(--accent);
+    }
     .history-item .hx {
       appearance: none;
       border: 0;
@@ -1907,10 +1914,25 @@
       sessionId: null,
       continuationToken: null,
       streamIndex: -1,
-      abort: null,
       files: [], // { name, path, value }
-      busy: false
     };
+
+    /** Per-chat in-flight requests so several conversations can run in parallel. */
+    const chatRuns = new Map();
+
+    function chatRun(chatId) {
+      if (!chatId) return { abort: null, busy: false };
+      let run = chatRuns.get(chatId);
+      if (!run) {
+        run = { abort: null, busy: false };
+        chatRuns.set(chatId, run);
+      }
+      return run;
+    }
+
+    function isChatBusy(chatId) {
+      return Boolean(chatRuns.get(chatId)?.busy);
+    }
 
     function loadChats() {
       try {
@@ -2010,7 +2032,7 @@
       if (name) name.textContent = prettyAgentName(a);
       if (focus) focus.textContent = a.focus;
       if (terminalAgent) terminalAgent.textContent = `/${a.id}`;
-      if (terminalStatus && !state.busy) terminalStatus.textContent = `${a.name} · ready`;
+      if (terminalStatus && !isChatBusy(state.chatId)) terminalStatus.textContent = `${a.name} · ready`;
       agentPickerMenu?.querySelectorAll(".agent-picker-option").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.agent === a.id);
       });
@@ -2319,8 +2341,9 @@
       root.innerHTML = state.chats.map((c) => {
         const agent = agentById(c.agent);
         const active = c.id === state.chatId ? " active" : "";
+        const busy = isChatBusy(c.id) ? " busy" : "";
         return `
-          <div class="history-item${active}" data-history="${c.id}" role="button" tabindex="0">
+          <div class="history-item${active}${busy}" data-history="${c.id}" role="button" tabindex="0">
             <div>
               <div class="ht">${escapeHtml(c.title || "Novo chat")}</div>
               <div class="hs">${escapeHtml(agent.name)}</div>
@@ -2338,16 +2361,15 @@
       state.streamIndex = Number.isFinite(chat?.streamIndex) ? chat.streamIndex : -1;
       persistActiveChatId(state.chatId);
       syncAgentPicker();
+      syncSendButton();
       renderHistory();
       renderThread();
     }
 
     function newChat(agentId) {
-      if (state.abort) state.abort.abort();
-      state.busy = false;
       state.agent = agentId || state.agent;
       const existing = currentChat();
-      if (existing && !existing.messages?.length && existing.agent === state.agent) {
+      if (existing && !existing.messages?.length && existing.agent === state.agent && !isChatBusy(existing.id)) {
         applyChat(existing);
         return existing;
       }
@@ -2368,15 +2390,14 @@
     }
 
     function selectChat(id) {
-      if (state.busy) return;
       const chat = state.chats.find((c) => c.id === id);
-      if (!chat) return;
-      if (state.abort) state.abort.abort();
+      if (!chat || chat.id === state.chatId) return;
       applyChat(chat);
     }
 
     function deleteChat(id) {
-      if (state.busy && state.chatId === id) return;
+      if (isChatBusy(id)) stopGeneration(id);
+      chatRuns.delete(id);
       state.chats = state.chats.filter((c) => c.id !== id);
       saveChats();
       if (state.chatId === id) applyChat(state.chats[0] || null);
@@ -2472,18 +2493,51 @@
       return paintMessage(msg);
     }
 
-    function touchAssistant(text, thinking) {
-      const chat = currentChat();
+    function touchAssistant(chatId, text, thinking, meta = {}) {
+      const chat = state.chats.find((c) => c.id === chatId);
       if (!chat?.messages?.length) return;
       const last = chat.messages[chat.messages.length - 1];
       if (last.role !== "assistant") return;
       last.text = text;
       if (thinking !== undefined) last.thinking = thinking || undefined;
-      chat.sessionId = state.sessionId;
-      chat.continuationToken = state.continuationToken;
+      if (meta.sessionId !== undefined) chat.sessionId = meta.sessionId;
+      if (meta.continuationToken !== undefined) chat.continuationToken = meta.continuationToken;
+      if (meta.streamIndex !== undefined) chat.streamIndex = meta.streamIndex;
       chat.updatedAt = Date.now();
       saveChats();
       renderHistory();
+    }
+
+    function liveAssistantBubble(chatId, preferred) {
+      if (state.chatId !== chatId) return null;
+      if (preferred && document.body.contains(preferred)) return preferred;
+      return messagesEl.querySelector(".msg.assistant:last-of-type");
+    }
+
+    function updateAssistantLive(chatId, bubble, text, thinking) {
+      touchAssistant(chatId, text, thinking, {
+        sessionId: state.chatId === chatId ? state.sessionId : undefined,
+        continuationToken: state.chatId === chatId ? state.continuationToken : undefined,
+        streamIndex: state.chatId === chatId ? state.streamIndex : undefined
+      });
+      const el = liveAssistantBubble(chatId, bubble);
+      if (!el) return;
+      clearAssistantWaiting(el);
+      if (thinking !== undefined) {
+        const box = el.querySelector(".think");
+        const pre = el.querySelector(".think-body");
+        const summary = el.querySelector(".think summary");
+        if (box && pre) {
+          const hasThink = Boolean(thinking && String(thinking).trim());
+          box.hidden = !hasThink;
+          if (hasThink) {
+            pre.textContent = thinking;
+            if (summary && !box.classList.contains("streaming")) summary.textContent = "Raciocínio";
+          }
+        }
+      }
+      setAssistantBody(el.querySelector(".msg-body"), text || "");
+      messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
     function escapeHtml(s) {
@@ -2600,10 +2654,10 @@
       return out;
     }
 
-    function setSendBusy(busy) {
+    function syncSendButton() {
       const btn = $("#btn-send");
       if (!btn) return;
-      state.busy = busy;
+      const busy = isChatBusy(state.chatId);
       const terminalStatus = $("#terminal-status-agent");
       if (terminalStatus) {
         terminalStatus.textContent = busy
@@ -2623,26 +2677,39 @@
       }
     }
 
+    function setChatBusy(chatId, busy) {
+      const run = chatRun(chatId);
+      run.busy = busy;
+      if (!busy) run.abort = null;
+      if (state.chatId === chatId) syncSendButton();
+      renderHistory();
+    }
+
     function clearAssistantWaiting(bubble) {
       bubble?.classList.remove("waiting");
     }
 
-    function stopGeneration() {
-      if (!state.busy) return;
-      try { state.abort?.abort(); } catch {}
-      setSendBusy(false);
+    function stopGeneration(chatId = state.chatId) {
+      const run = chatRun(chatId);
+      if (!run.busy) return;
+      try { run.abort?.abort(); } catch {}
+      setChatBusy(chatId, false);
     }
 
     async function sendMessage() {
-      if (state.busy) {
-        stopGeneration();
+      const activeId = state.chatId;
+      if (isChatBusy(activeId)) {
+        stopGeneration(activeId);
         return;
       }
       const text = $("#prompt").value.trim();
       if (!text) return;
+      const chat = currentChat() || newChat(state.agent);
+      const chatId = chat.id;
       const agent = state.agent;
       const attachedNames = state.files.map((f) => f.name);
       const workspaceFiles = workspaceFilesPayload();
+      const run = chatRun(chatId);
 
       addMessage({
         role: "user",
@@ -2657,98 +2724,105 @@
         role: "assistant",
         text: ""
       });
-      if (state.abort) {
-        try { state.abort.abort(); } catch {}
+      if (run.abort) {
+        try { run.abort.abort(); } catch {}
       }
-      state.abort = new AbortController();
-      setSendBusy(true);
+      run.abort = new AbortController();
+      setChatBusy(chatId, true);
 
       try {
-        const body = state.sessionId
-          ? { message: text, continuationToken: state.continuationToken, ...(workspaceFiles ? { workspaceFiles } : {}) }
+        const body = chat.sessionId
+          ? { message: text, continuationToken: chat.continuationToken, ...(workspaceFiles ? { workspaceFiles } : {}) }
           : { message: text, title: `Billing AI · ${agentById(agent).name}`, ...(workspaceFiles ? { workspaceFiles } : {}) };
 
-        const url = state.sessionId
-          ? `/${agent}/v1/session/${state.sessionId}`
+        const url = chat.sessionId
+          ? `/${agent}/v1/session/${chat.sessionId}`
           : `/${agent}/v1/session`;
 
         const res = await fetch(url, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
-          signal: state.abort.signal
+          signal: run.abort.signal
         });
         const headerSession = res.headers.get("x-agent-serve-session-id");
-        if (headerSession) state.sessionId = headerSession;
+        if (headerSession) {
+          chat.sessionId = headerSession;
+          if (state.chatId === chatId) state.sessionId = headerSession;
+        }
 
         // Resume after the last event we already consumed. Replaying from 0
         // makes the 2nd message stop on the first turn.completed.
-        const chatForStream = currentChat();
-        const startIndex = Number.isFinite(chatForStream?.streamIndex)
-          ? chatForStream.streamIndex + 1
-          : (Number.isFinite(state.streamIndex) && state.streamIndex >= 0
-            ? state.streamIndex + 1
-            : 0);
+        const startIndex = Number.isFinite(chat.streamIndex)
+          ? chat.streamIndex + 1
+          : 0;
 
-        const streamPromise = state.sessionId
-          ? streamReply(agent, state.sessionId, assistant, startIndex)
+        const streamPromise = chat.sessionId
+          ? streamReply(chatId, agent, chat.sessionId, assistant, startIndex)
           : null;
 
         const json = await res.json().catch(() => ({}));
         if (!res.ok || json.ok === false) {
           throw new Error(json.message || json.error || `HTTP ${res.status}`);
         }
-        state.sessionId = json.sessionId || state.sessionId;
-        state.continuationToken = json.continuationToken || state.continuationToken;
-        const chat = currentChat();
-        if (chat) {
-          chat.sessionId = state.sessionId;
-          chat.continuationToken = state.continuationToken;
-          saveChats();
+        chat.sessionId = json.sessionId || chat.sessionId;
+        chat.continuationToken = json.continuationToken || chat.continuationToken;
+        if (state.chatId === chatId) {
+          state.sessionId = chat.sessionId;
+          state.continuationToken = chat.continuationToken;
         }
+        saveChats();
 
         if (streamPromise) await streamPromise;
-        else await streamReply(agent, state.sessionId, assistant, startIndex);
+        else await streamReply(chatId, agent, chat.sessionId, assistant, startIndex);
       } catch (err) {
         if (err?.name === "AbortError") {
-          clearAssistantWaiting(assistant);
-          const body = assistant.querySelector(".msg-body");
-          if (!body?.textContent?.trim() && !assistant.querySelector(".think:not([hidden])")) {
-            setAssistantBody(body, "Geração interrompida.");
-            touchAssistant("Geração interrompida.");
+          const bubble = liveAssistantBubble(chatId, assistant);
+          clearAssistantWaiting(bubble);
+          const body = bubble?.querySelector(".msg-body");
+          if (!body?.textContent?.trim() && !bubble?.querySelector(".think:not([hidden])")) {
+            if (body) setAssistantBody(body, "Geração interrompida.");
+            touchAssistant(chatId, "Geração interrompida.");
           }
         } else {
-          clearAssistantWaiting(assistant);
-          const body = assistant.querySelector(".msg-body");
+          const bubble = liveAssistantBubble(chatId, assistant);
+          clearAssistantWaiting(bubble);
+          const body = bubble?.querySelector(".msg-body");
           const message = String(err.message || err);
-          setAssistantBody(body, message);
-          touchAssistant(message);
+          if (body) setAssistantBody(body, message);
+          touchAssistant(chatId, message);
         }
       } finally {
-        clearAssistantWaiting(assistant);
-        setSendBusy(false);
+        clearAssistantWaiting(liveAssistantBubble(chatId, assistant));
+        setChatBusy(chatId, false);
       }
     }
 
-    async function streamReply(agent, sessionId, bubble, startIndex = 0) {
-      const abort = state.abort || new AbortController();
-      state.abort = abort;
+    async function streamReply(chatId, agent, sessionId, bubble, startIndex = 0) {
+      const run = chatRun(chatId);
+      const abort = run.abort || new AbortController();
+      run.abort = abort;
       let text = "";
       let thinking = "";
       let activeTurnId = null;
-      const bodyEl = () => bubble.querySelector(".msg-body");
-      const thinkEl = () => bubble.querySelector(".think");
-      const thinkBody = () => bubble.querySelector(".think-body");
-      const thinkSummary = () => bubble.querySelector(".think summary");
+      const activeBubble = () => liveAssistantBubble(chatId, bubble);
+      const bodyEl = () => activeBubble()?.querySelector(".msg-body");
+      const thinkEl = () => activeBubble()?.querySelector(".think");
+      const thinkBody = () => activeBubble()?.querySelector(".think-body");
+      const thinkSummary = () => activeBubble()?.querySelector(".think summary");
       function rememberIndex(ev) {
         if (typeof ev.index !== "number") return;
-        state.streamIndex = ev.index;
-        const chat = currentChat();
+        const chat = state.chats.find((c) => c.id === chatId);
         if (chat) chat.streamIndex = ev.index;
+        if (state.chatId === chatId) state.streamIndex = ev.index;
       }
 
       function showThinking(deltaText) {
-        clearAssistantWaiting(bubble);
+        if (deltaText) thinking += deltaText;
+        touchAssistant(chatId, text, thinking);
+        const el = activeBubble();
+        if (!el) return;
+        clearAssistantWaiting(el);
         const box = thinkEl();
         const pre = thinkBody();
         const summary = thinkSummary();
@@ -2757,11 +2831,8 @@
         box.open = true;
         box.classList.add("streaming");
         if (summary) summary.textContent = "Pensando…";
-        if (deltaText) {
-          thinking += deltaText;
-          pre.textContent = thinking;
-          pre.scrollTop = pre.scrollHeight;
-        }
+        pre.textContent = thinking;
+        pre.scrollTop = pre.scrollHeight;
         messagesEl.scrollTop = messagesEl.scrollHeight;
       }
 
@@ -2781,7 +2852,7 @@
       const res = await fetch(
         `/${agent}/v1/session/${sessionId}/stream?startIndex=${encodeURIComponent(String(startIndex))}`,
         {
-          signal: state.abort.signal,
+          signal: abort.signal,
           headers: { accept: "application/x-ndjson" }
         }
       );
@@ -2848,15 +2919,13 @@
             if (delta) {
               if (!text) finishThinking();
               text += delta;
-              setAssistantBody(bodyEl(), text);
-              messagesEl.scrollTop = messagesEl.scrollHeight;
+              updateAssistantLive(chatId, bubble, text, thinking);
             }
           }
           if (type === "message.completed") {
             const finalText = data.text || data.message || text;
             if (finalText) text = finalText;
-            setAssistantBody(bodyEl(), text || "(sem texto)");
-            messagesEl.scrollTop = messagesEl.scrollHeight;
+            updateAssistantLive(chatId, bubble, text || "(sem texto)", thinking);
           }
           if (type === "turn.completed" || type === "turn.failed") {
             if (!activeTurnId) continue;
@@ -2865,9 +2934,9 @@
               if (!text) text = err;
             }
             finishThinking();
-            setAssistantBody(bodyEl(), text || "(sem texto)");
+            updateAssistantLive(chatId, bubble, text || "(sem texto)", thinking);
             doneTurn = true;
-            state.abort.abort();
+            try { abort.abort(); } catch {}
             break;
           }
         }
@@ -2899,11 +2968,19 @@
           }
         }
         const fallback = text || "Sem resposta textual nesta rodada. Abra o playground da sessão se precisar do trace.";
-        setAssistantBody(bodyEl(), fallback);
         text = fallback;
+        updateAssistantLive(chatId, bubble, fallback, thinking);
       }
       finishThinking();
-      touchAssistant(text, thinking.trim());
+      touchAssistant(chatId, text, thinking.trim(), {
+        sessionId: state.chats.find((c) => c.id === chatId)?.sessionId,
+        continuationToken: state.chats.find((c) => c.id === chatId)?.continuationToken,
+        streamIndex: state.chats.find((c) => c.id === chatId)?.streamIndex
+      });
+      if (state.chatId === chatId) {
+        const el = activeBubble();
+        if (el) setAssistantBody(el.querySelector(".msg-body"), text);
+      }
     }
 
     async function fireRoutine(agent, id) {
@@ -3056,7 +3133,7 @@
         return;
       }
       e.preventDefault();
-      if (state.busy) return;
+      if (isChatBusy(state.chatId)) return;
       sendMessage();
     });
     agentPickerBtn?.addEventListener("click", (e) => {
