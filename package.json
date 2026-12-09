@@ -1,0 +1,23 @@
+{
+  "name": "tech-lead-workspace",
+  "private": true,
+  "type": "module",
+  "description": "Harvey, Donna, Jessica, Mike, Louis & Rachel \u2014 Tech Lead agents for strategy, ops, risk, incidents, metrics, and implementation",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "dev": "agent-sdk dev agents",
+    "serve": "node --env-file=.env ./scripts/serve.mjs",
+    "serve:raw": "agent-sdk serve --dir agents",
+    "validate": "node --env-file=.env ./node_modules/@grok/agent-sdk/dist/bin/agent-serve.js validate --dir agents",
+    "info": "node --env-file=.env ./node_modules/@grok/agent-sdk/dist/bin/agent-serve.js info --dir agents --json",
+    "eval": "node --env-file=.env ./node_modules/@grok/agent-sdk/dist/bin/agent-serve.js eval --dir agents/harvey"
+  },
+  "dependencies": {
+    "@grok/agent-sdk": "^0.7.8",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "typescript": "6.0.3"
+  }
+}
