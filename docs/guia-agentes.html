@@ -2626,6 +2626,7 @@
       setPanel("chat");
       if (preset) {
         $("#prompt").value = preset;
+        resizePrompt();
         $("#prompt").focus();
       }
     }
@@ -2936,6 +2937,7 @@
         files: attachedNames
       });
       $("#prompt").value = "";
+      resizePrompt();
       state.files = [];
       renderFiles();
 
@@ -3354,8 +3356,10 @@
     $("#btn-send").addEventListener("click", sendMessage);
     function resizePrompt() {
       const el = $("#prompt");
-      el.style.height = "36px";
-      el.style.height = Math.min(el.scrollHeight, 160) + "px";
+      if (!el) return;
+      el.style.height = "auto";
+      const next = Math.min(Math.max(el.scrollHeight, 36), 160);
+      el.style.height = `${next}px`;
     }
     $("#prompt").addEventListener("input", resizePrompt);
     $("#prompt").addEventListener("keydown", (e) => {
