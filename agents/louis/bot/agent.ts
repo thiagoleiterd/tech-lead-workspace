@@ -5,10 +5,9 @@ export default defineAgent({
   description:
     "Métricas. HTTP, requisições, latência e erros vão ao Datadog. Produto no Metabase: só SELECT no RDContas - Follower.",
   model: {
-    id: "grok-4.7",
+    id: "gpt-5.6",
     params: [
       { id: "reasoning_effort", value: "high" },
-      { id: "fast", value: "true" },
     ],
   },
 });

@@ -5,10 +5,9 @@ export default defineAgent({
   description:
     "Use para pendências Slack/Gmail, compromissos e follow-ups. Envia no Slack só se você pedir no mesmo turno. Escala decisões ao Harvey.",
   model: {
-    id: "grok-4.7",
+    id: "gpt-5.6",
     params: [
       { id: "reasoning_effort", value: "high" },
-      { id: "fast", value: "true" },
     ],
   },
 });

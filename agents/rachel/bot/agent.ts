@@ -1,14 +1,18 @@
 import { defineAgent } from "@grok/agent-sdk";
+import { RDSTATION_ROOT } from "../../shared/rdstation-root.ts";
 
 export default defineAgent({
   name: "RACHEL — Developer",
   description:
-    "Implementações. Entende o problema, monta plano e pede validação; depois implementa; com aprovação cria branch/PR; mensagem de review no Slack só com pedido explícito.",
+    "Implementações nos checkouts locais (saas-internal, billing-library, …). Plano → código no repo certo → commit/push/PR só com pedido explícito.",
   model: {
-    id: "grok-4.7",
+    id: "gpt-5.6",
     params: [
       { id: "reasoning_effort", value: "high" },
-      { id: "fast", value: "true" },
     ],
+  },
+  local: {
+    // Shared tree with saas-internal, billing-library, objects-api, etc.
+    workspaceDir: RDSTATION_ROOT,
   },
 });

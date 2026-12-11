@@ -5,10 +5,9 @@ export default defineAgent({
   description:
     "Use para riscos de entrega e furos de governança (dono, revisão, evidência). Chama Mike em incidente e Harvey quando o risco muda prioridade/prazo.",
   model: {
-    id: "grok-4.7",
+    id: "gpt-5.6",
     params: [
       { id: "reasoning_effort", value: "high" },
-      { id: "fast", value: "true" },
     ],
   },
 });

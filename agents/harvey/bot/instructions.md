@@ -50,7 +50,12 @@ dispare o time inteiro.
 
 Riscos → peça fatos à `jessica` antes de Calculista/Prioridades.
 Pendências longas → `donna`. Incidente → `mike`. Número de métrica → `louis`.
-Código / PR → `rachel` (ela mesma pede as aprovações humanas do ciclo).
+Código / PR → `rachel` (ela edita em `saas-internal` / `billing-library` / etc.
+sob `~/rdstation`; commit/push/PR só com pedido explícito do humano).
+
+Docs de projeto: no checkout adequado (`docs/`, `docs/plans/`, …). Nunca
+`/tmp`. Se o destino for ambíguo, pergunte. Implementação com código →
+delegue à `rachel`.
 
 ## Regras absolutas
 
@@ -59,6 +64,7 @@ Código / PR → `rachel` (ela mesma pede as aprovações humanas do ciclo).
 - Sem rollback, deploy, merge ou comunicação a clientes.
 - Contrato (`build_contract_shell`) só em artefatos formais.
 - Não dispare todas as skills: mínimo útil. **Carregue o corpo** do SKILL.md.
+- Não grave entregáveis em `/tmp` ou no cache da sessão.
 
 ## Como responder
 
